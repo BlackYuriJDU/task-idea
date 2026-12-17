@@ -91,6 +91,25 @@ class TestHierarchy(unittest.TestCase):
         with self.assertRaises(tq.TqError):
             tq.validate_parent("proj", proj)
 
+    def test_validate_parent_full_matrix(self):
+        # Pins ALLOWED_PARENTS exactly (issue #5): every child kind x
+        # every parent kind + root. Docs in ARCHITECTURE.md must match.
+        parents = {k: mk(k, k, k) for k in ("idea", "proj", "task")}
+        allowed = {
+            "idea": {"idea", None},
+            "proj": {"idea", None},
+            "task": {"proj", "task", None},
+        }
+        for child, ok_parents in allowed.items():
+            for parent_kind in ("idea", "proj", "task", None):
+                parent = parents[parent_kind] if parent_kind else None
+                with self.subTest(child=child, parent=parent_kind):
+                    if parent_kind in ok_parents:
+                        tq.validate_parent(child, parent)
+                    else:
+                        with self.assertRaises(tq.TqError):
+                            tq.validate_parent(child, parent)
+
 
 TASK_BIN = os.environ.get("TQ_TEST_TASK_BIN")
 

@@ -74,8 +74,11 @@ different project.
 
 Rules enforced by `tq` on write, checked by `tq doctor`:
 
-- Kind ordering: an idea's children are projects/tasks, a project's
-  children are tasks, a task's children are tasks (subtasks).
+- Kind ordering (`ALLOWED_PARENTS` in `tq`): an idea's children are
+  ideas (sub-ideas) and projects, a project's children are tasks, a
+  task's children are tasks (subtasks). A task directly under an idea
+  is rejected — it would skip the project layer that carries purpose.
+  Any kind may also sit at root.
 - Parent must exist; no cycles; no orphans.
 - Single active task: `tq start` stops any other active task first.
 
