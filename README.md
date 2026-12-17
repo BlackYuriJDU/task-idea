@@ -123,13 +123,17 @@ Keybind in `~/.config/hypr/bindings.lua` (Firefox Neovim moved to
 o.bind("SUPER + N", "Task capture", "omarchy-shell shell toggle rubait.task")
 ```
 
-Panel: capture field (Enter saves via `tq add` argv array and closes,
-Esc closes), active/next with ancestry + purpose, Start next / Done /
-Stop buttons. Status refreshes on open, after actions, and every 30s
+Panel: capture field (Enter saves via `tq add` argv array and stays
+open with the inbox list updated, Esc closes), active/next with
+ancestry + purpose, recent inbox ideas, Start next / Done / Stop
+buttons. Bar shows `? N` when only inbox ideas exist. Status refreshes on open, after actions, and every 30s
 only while a task is active — idle widget spawns no processes, so CLI
 changes outside the panel can leave the bar label stale until the
 panel opens. All task text renders `Text.PlainText`.
-Note: `omarchy agent look plugin` reports `KeyboardPanel unavailable`
+Note: after editing plugin QML, the bar widget instance may keep
+running stale code despite hot-reload/reloadPlugins (observed
+2026-12-17: label frozen while panel updated); `omarchy restart
+shell` forces fresh code. `omarchy agent look plugin` reports `KeyboardPanel unavailable`
 for this plugin and for built-in weather alike — a look-tool limit,
 not a plugin error; verified by screenshot of the live panel instead.
 

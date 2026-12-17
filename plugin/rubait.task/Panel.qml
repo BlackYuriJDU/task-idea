@@ -86,7 +86,7 @@ Panel {
     if (!f) return
     var line = f.text.trim()
     if (!line) { root.close(); return }
-    runTq(["add", line], true)
+    runTq(["add", line], false)
   }
 
   Process {
@@ -108,6 +108,10 @@ Panel {
     onExited: function(exitCode) {
       root.busy = false
       if (root.hostWidget) root.hostWidget.refreshStatus()
+      if (exitCode === 0) {
+        var f = panel.loadedContent ? panel.loadedContent.captureField : null
+        if (f) { f.text = ""; f.forceActiveFocus() }
+      }
       if (exitCode === 0 && root.closeOnSuccess) root.close()
       else if (exitCode !== 0 && !root.feedback)
         root.feedback = strings.t("error") + " (" + exitCode + ")"
@@ -194,6 +198,23 @@ Panel {
           color: root.bar ? root.bar.foreground : Commons.Color.foreground
           font.family: root.bar ? root.bar.fontFamily : Style.font.family
           font.pixelSize: Style.font.body
+        }
+
+        Text {
+          textFormat: Text.PlainText
+          width: parent.width
+          wrapMode: Text.Wrap
+          visible: root.statusData && root.statusData.recent_ideas && root.statusData.recent_ideas.length > 0
+          text: {
+            if (!root.statusData || !root.statusData.recent_ideas) return ""
+            var lines = ["Inbox (" + root.statusData.counts.ideas + "):"]
+            for (var i = 0; i < root.statusData.recent_ideas.length; i++)
+              lines.push("  ? " + root.statusData.recent_ideas[i].description)
+            return lines.join("\n")
+          }
+          color: Qt.darker(root.bar ? root.bar.foreground : Commons.Color.foreground, 1.25)
+          font.family: root.bar ? root.bar.fontFamily : Style.font.family
+          font.pixelSize: Style.font.bodySmall
         }
 
         Row {

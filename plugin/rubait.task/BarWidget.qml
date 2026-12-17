@@ -43,6 +43,8 @@ BarWidget {
     if (activeTask) return "▶ " + truncate(activeTask.description, 26) +
       (activeTask.elapsed_sec !== null ? " " + elapsedLabel(activeTask.elapsed_sec) : "")
     if (nextTask) return "○ " + truncate(nextTask.description, 26)
+    if (statusData && statusData.counts && statusData.counts.ideas > 0)
+      return "? " + statusData.counts.ideas
     return "✓"
   }
 

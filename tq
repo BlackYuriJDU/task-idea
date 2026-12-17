@@ -396,9 +396,12 @@ def cmd_status(args):
     now = datetime.now(timezone.utc)
     active = [t for t in tasks if t.get("start") and t.get("status") == "pending"]
     cands = next_candidates(tasks, now)
+    ideas = [t for t in tasks if kind_of(t) == "idea" and t.get("status") == "pending"]
+    ideas.sort(key=lambda t: t.get("entry") or "", reverse=True)
     status = {
         "active": [task_summary(t, by_uuid, now) for t in active],
         "next": task_summary(cands[0], by_uuid, now) if cands else None,
+        "recent_ideas": [task_summary(t, by_uuid, now) for t in ideas[:5]],
         "counts": {
             "ideas": sum(1 for t in tasks if kind_of(t) == "idea" and t.get("status") == "pending"),
             "projects": sum(1 for t in tasks if kind_of(t) == "proj" and t.get("status") == "pending"),
