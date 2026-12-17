@@ -65,8 +65,8 @@ python3 -m unittest discover -s tests -v
 TQ_TEST_TASK_BIN="$(which task)" python3 -m unittest discover -s tests -v
 ```
 
-Expected: 8 tests, all passing with integration enabled; unit-only
-runs report 2 skipped. `TQ_TEST_THEME` may point at a `default.theme`
+Expected: 15 tests, all passing with integration enabled; unit-only
+runs report 9 skipped. `TQ_TEST_THEME` may point at a `default.theme`
 file for portable/extracted Taskwarrior builds that cannot find their
 theme. CI (`.github/workflows/test.yml`) runs the full suite on push
 and pull requests.

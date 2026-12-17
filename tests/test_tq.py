@@ -179,6 +179,174 @@ class TestIntegration(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertIn("no hierarchy problems", r.stdout)
 
+    def export(self):
+        r = subprocess.run([TASK_BIN, "export"], capture_output=True,
+                           text=True, env=self.env, cwd=self.dir)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        return {t["description"]: t for t in json.loads(r.stdout)}
+
+    def ok(self, *args):
+        r = self.tq_run(*args)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        return r
+
+    def make_hierarchy(self):
+        self.ok("add", "big", "idea", "--purpose", "why it matters")
+        self.ok("add", "p:", "the", "project", "--parent", "big idea")
+        self.ok("add", "t:", "first", "task", "--parent", "the project",
+                "priority:H")
+
+    def test_tree(self):
+        self.make_hierarchy()
+        first_id = self.export()["first task"]["id"]
+        self.ok("add", "t:", "second", "task", "--parent", "the project",
+                f"depends:{first_id}")
+        self.ok("add", "t:", "finished", "task", "--parent", "the project")
+        self.ok("done", "finished task")
+        self.ok("start", "first task")
+        ids = {d: t.get("id") for d, t in self.export().items()}
+
+        out = self.ok("tree").stdout.splitlines()
+        self.assertEqual(out, [
+            f"? {ids['big idea']} big idea  -- why it matters",
+            f"  # {ids['the project']} the project",
+            f"    - {ids['first task']} first task  [ACTIVE]",
+            f"    - {ids['second task']} second task  [blocked]",
+        ])
+
+        out = self.ok("tree", "--all").stdout
+        self.assertIn("finished task  [completed]", out)
+        # Completed tasks have no working-set id; they nest like the rest.
+        self.assertIn("    -  finished task", out)
+
+    def test_stop_without_selector(self):
+        r = self.ok("stop")
+        self.assertEqual(r.stdout.strip(), "nothing active")
+
+        self.make_hierarchy()
+        self.ok("start", "first task")
+        r = self.ok("stop")
+        self.assertEqual(r.stdout.strip(), "stopped: first task")
+        status = json.loads(self.ok("status").stdout)
+        self.assertEqual(status["active"], [])
+        self.assertEqual(self.ok("stop").stdout.strip(), "nothing active")
+
+        with open(self.log) as f:
+            events = [json.loads(line) for line in f if line.strip()]
+        self.assertEqual([(e["event"], e.get("reason")) for e in events],
+                         [("start", None), ("stop", "stop")])
+
+    def test_next_json_and_limit(self):
+        self.make_hierarchy()
+        self.ok("add", "t:", "medium", "task", "--parent", "the project",
+                "priority:M")
+        self.ok("add", "t:", "plain", "task", "--parent", "the project")
+
+        r = self.ok("next", "--json", "--limit", "2")
+        shown = json.loads(r.stdout)
+        self.assertEqual([t["description"] for t in shown],
+                         ["first task", "medium task"])
+        first = shown[0]
+        self.assertEqual(set(first), {
+            "uuid", "id", "kind", "description", "purpose", "priority",
+            "due", "estimate_min", "active", "elapsed_sec", "ancestry"})
+        self.assertEqual(first["kind"], "task")
+        self.assertEqual(first["priority"], "H")
+        self.assertFalse(first["active"])
+        self.assertIsNone(first["elapsed_sec"])
+        self.assertEqual(
+            [(a["kind"], a["description"]) for a in first["ancestry"]],
+            [("idea", "big idea"), ("proj", "the project"),
+             ("task", "first task")])
+        self.assertEqual(first["ancestry"][0]["purpose"], "why it matters")
+
+        self.assertEqual(len(json.loads(self.ok("next", "--json").stdout)), 1)
+        r = self.ok("next", "--limit", "3")
+        self.assertEqual(r.stdout.count("task: "), 3)
+
+    def test_init(self):
+        rc = os.path.join(self.dir, "fresh-taskrc")
+        original = f"data.location={self.data}\nconfirmation=off"  # no final newline
+        with open(rc, "w") as f:
+            f.write(original)
+        env = dict(self.env, TASKRC=rc)
+
+        def init():
+            r = subprocess.run([sys.executable, os.path.join(ROOT, "tq"), "init"],
+                               capture_output=True, text=True, env=env,
+                               cwd=self.dir)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            return r.stdout
+
+        out = init()
+        self.assertIn(f"backed up existing taskrc to {rc}.bak-tq", out)
+        self.assertIn(f"{rc}: appended tq UDA definitions", out)
+        with open(rc + ".bak-tq") as f:
+            self.assertEqual(f.read(), original)
+        with open(rc) as f:
+            appended = f.read()
+        self.assertEqual(appended, original + "\n" + tq.UDA_BLOCK)
+
+        out = init()
+        self.assertIn(f"{rc}: tq UDAs already present, left unchanged", out)
+        self.assertNotIn("backed up", out)
+        with open(rc) as f:
+            self.assertEqual(f.read(), appended)
+        with open(rc + ".bak-tq") as f:
+            self.assertEqual(f.read(), original)
+
+        # No taskrc yet: created from scratch, nothing to back up.
+        new_rc = os.path.join(self.dir, "new-taskrc")
+        env["TASKRC"] = new_rc
+        out = init()
+        self.assertNotIn("backed up", out)
+        self.assertFalse(os.path.exists(new_rc + ".bak-tq"))
+        with open(new_rc) as f:
+            self.assertEqual(f.read(), tq.UDA_BLOCK)
+
+    def test_nest_under_active(self):
+        self.make_hierarchy()
+        r = self.tq_run("add", ">", "orphan", "subtask")
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("none is active", r.stderr)
+        self.assertNotIn("orphan subtask", self.export())
+
+        self.ok("start", "first task")
+        r = self.ok("add", ">", "sub", "step")
+        self.assertIn("task: sub step <- task: first task <- project: the project"
+                      " <- idea: big idea", r.stdout)
+        tasks = self.export()
+        self.assertEqual(tasks["sub step"]["kind"], "task")
+        self.assertEqual(tasks["sub step"]["parentuuid"],
+                         tasks["first task"]["uuid"])
+
+    def test_passthrough_tokens_and_estimate(self):
+        self.env["TZ"] = "UTC"
+        self.make_hierarchy()
+        r = self.ok("add", "t:", "errand", "due:2027-01-15", "+home",
+                    "priority:M", "--parent", "the project", "--estimate", "30")
+        self.assertIn("task: errand <- project: the project", r.stdout)
+        self.assertIn("priority M, due 2027-01-15, estimate 30m", r.stdout)
+        t = self.export()["errand"]
+        self.assertEqual(t["description"], "errand")
+        self.assertTrue(t["due"].startswith("20270115"), t["due"])
+        self.assertEqual(t["tags"], ["home"])
+        self.assertEqual(t["priority"], "M")
+        self.assertEqual(t["estimate"], 30)
+
+    def test_single_argument_capture_line(self):
+        # The capture panel passes the whole line as one argv entry.
+        self.make_hierarchy()
+        self.ok("add", 't: write docs --parent "the project" --purpose "two words"')
+        t = self.export()["write docs"]
+        self.assertEqual(t["kind"], "task")
+        self.assertEqual(t["purpose"], "two words")
+        self.assertEqual(t["parentuuid"], self.export()["the project"]["uuid"])
+
+        r = self.tq_run("add", 't: broken "quote')
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("could not parse capture line", r.stderr)
+
     def test_illegal_parent_rejected(self):
         self.tq_run("add", "t:", "lonely", "task")
         r = self.tq_run("add", "i:", "bad", "idea", "--parent", "lonely task")
