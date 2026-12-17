@@ -6,7 +6,9 @@ import qs.Commons as Commons
 import qs.Ui
 
 // Capture panel: one line in, Enter saves via `tq add` (argv array,
-// the line as a single argument — tq splits it shell-style) and closes.
+// the line as a single argument — tq splits it shell-style) and the
+// panel stays open with the inbox list updated, so captures are
+// visibly confirmed and rapid-fire capture never loses context.
 // Shows active + next with ancestry/purpose so capture never loses
 // context. All task text renders PlainText (untrusted input).
 Panel {
