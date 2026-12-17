@@ -1,0 +1,88 @@
+#!/usr/bin/env python3
+"""Taskwarrior on-modify hook: append start/stop transitions to a JSONL
+time log. This is the time history Taskwarrior itself does not keep.
+
+Install: copy into $TASKDATA/hooks/ (default ~/.task/hooks/), chmod +x.
+Log path: $TQ_TIME_LOG or ~/.local/share/task-idea/time_log.jsonl
+
+Hook contract: stdin = old task JSON line, then new task JSON line.
+stdout must echo the new task JSON. A non-zero exit rejects the
+modification, so this hook never fails the operation: logging errors
+are swallowed and the task change always goes through.
+"""
+
+import json
+import os
+import sys
+from datetime import datetime, timezone
+
+
+def log_path():
+    return os.environ.get(
+        "TQ_TIME_LOG",
+        os.path.expanduser("~/.local/share/task-idea/time_log.jsonl"),
+    )
+
+
+def parse(s):
+    if not s:
+        return None
+    try:
+        return datetime.strptime(s, "%Y%m%dT%H%M%SZ").replace(tzinfo=timezone.utc)
+    except ValueError:
+        return None
+
+
+def append(event):
+    path = log_path()
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "a") as f:
+        f.write(json.dumps(event) + "\n")
+
+
+def main():
+    lines = sys.stdin.read().splitlines()
+    if len(lines) < 2:
+        # Not a modify we understand; pass through whatever we got.
+        if lines:
+            print(lines[-1])
+        return 0
+    old = json.loads(lines[0])
+    new = json.loads(lines[1])
+    try:
+        old_start, new_start = old.get("start"), new.get("start")
+        now = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+        if old_start and old.get("status") == "pending" and new.get("status") == "completed":
+            # Done while active; Taskwarrior may keep the start stamp.
+            started, ended = parse(old_start), parse(now)
+            append({
+                "event": "stop", "uuid": new.get("uuid"),
+                "description": new.get("description"),
+                "started": old_start, "ts": now,
+                "duration_sec": int((ended - started).total_seconds())
+                if started and ended else None,
+                "reason": "done",
+            })
+        elif not old_start and new_start:
+            append({
+                "event": "start", "uuid": new.get("uuid"),
+                "description": new.get("description"), "ts": new_start,
+            })
+        elif old_start and not new_start:
+            started, ended = parse(old_start), parse(now)
+            append({
+                "event": "stop", "uuid": new.get("uuid"),
+                "description": new.get("description"),
+                "started": old_start, "ts": now,
+                "duration_sec": int((ended - started).total_seconds())
+                if started and ended else None,
+                "reason": "done" if new.get("status") == "completed" else "stop",
+            })
+    except Exception:
+        pass  # never block the task operation on logging
+    print(json.dumps(new))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

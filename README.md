@@ -1,0 +1,114 @@
+# task-idea (`tq`)
+
+Keyboard-first idea / project / task system for Omarchy, built as a thin
+layer over an **unmodified Taskwarrior** backend. Taskwarrior owns storage,
+dependencies, recurrence, urgency, and undo. `tq` owns what Taskwarrior
+does not understand: the idea -> project -> task hierarchy, purpose,
+ancestry, and the `next` rule.
+
+Not a conventional to-do list. Every task stays connected to why it exists.
+
+## Design
+
+- Hierarchy lives in UDAs: `kind` (`idea|proj|task`), `parentuuid`,
+  `purpose`, `estimate` (minutes). Dependencies use native `depends:`.
+- All writes go through the `task` CLI as argv arrays. All reads go
+  through `task export`. `tq` never touches Taskwarrior storage.
+- Single-file Python 3 stdlib CLI. No build step, no dependencies.
+- `hooks/on-modify.tq-time-log` appends start/stop transitions to a
+  JSONL time log (`$TQ_TIME_LOG`, default
+  `~/.local/share/task-idea/time_log.jsonl`) — the time history
+  Taskwarrior itself does not keep. The hook never blocks a task
+  operation; logging errors are swallowed.
+
+### Verified Taskwarrior quirks (2026-12-17, Arch `task` 3.6.0-1)
+
+- A UDA named `parent` is forbidden (core recurrence attribute) —
+  hence `parentuuid`.
+- `kind:project` is rejected when a `values` list is set — hence
+  `kind:proj`.
+- Recurring instances inherit UDAs, including `parentuuid`.
+- Capture latency at ~500 tasks: `task add` median ~34ms. Instant
+  enough for a capture overlay calling the binary directly.
+
+### Known v1 limits (documented, not hidden)
+
+- Single-active-task is enforced in `tq start` only. Direct
+  `task start` bypasses it; `tq doctor` reports violations.
+- Hierarchy integrity (kind ordering, orphans, cycles) is enforced by
+  `tq` on write and checked by `tq doctor`. Direct `task` edits with
+  UDAs can create states `tq` would reject.
+- Hooks can be bypassed with `rc.hooks=off`; time log then has gaps.
+
+## Setup
+
+```bash
+# 1. Install Taskwarrior (Arch)
+pkexec pacman -S task
+
+# 2. Add the UDAs to ~/.taskrc (backs up first, idempotent)
+./tq init
+
+# 3. Install the time-log hook
+mkdir -p ~/.task/hooks
+cp hooks/on-modify.tq-time-log ~/.task/hooks/
+chmod +x ~/.task/hooks/on-modify.tq-time-log
+
+# 4. Verify
+./tq doctor
+```
+
+Environment: `TQ_TASK_BIN` (task binary path), `TASKRC`, `TASKDATA`,
+`TQ_TIME_LOG`.
+
+## Usage
+
+```bash
+tq add "big idea" --purpose "why it matters"   # plain capture = inbox idea
+tq add p: the project --parent "big idea"
+tq add t: first task --parent "the project" priority:H due:tomorrow
+tq add > subtask of the active task
+tq next            # highest-ranked unblocked task, with ancestry + purpose
+tq next --limit 5 --json
+tq tree            # bird's-eye hierarchy
+tq start "first task"   # stops any other active task
+tq stop
+tq done "first task"    # completes, then shows next
+tq status          # active + next + counts as JSON (bar widget feed)
+tq doctor          # hierarchy integrity check
+```
+
+Selectors are a uuid, a numeric id, or a unique description substring.
+Capture grammar: plain text = idea, `p:` project, `t:` task, `i:` idea,
+`>` nest under the active task. Taskwarrior tokens (`due:`, `wait:`,
+`scheduled:`, `recur:`, `priority:`, `project:`, `depends:`, `+tag`)
+pass through untouched.
+
+### The `next` rule
+
+Pending tasks only; blocked (open `depends:`) excluded; tasks with
+unfinished children excluded (do the child first); waiting and
+future-scheduled excluded. Ordered by priority, then due date, then age.
+
+## Tests
+
+```bash
+python3 -m unittest discover -s tests -v                 # unit only
+TQ_TEST_TASK_BIN=/path/to/task \
+  python3 -m unittest discover -s tests -v               # + integration
+```
+
+Integration tests use a throwaway `TASKDATA`/`TASKRC` and never touch
+real task data. `TQ_TEST_THEME` may point at a `default.theme` file for
+portable/extracted Taskwarrior builds that cannot find their theme.
+
+## Roadmap
+
+- Milestone 3: Omarchy capture overlay (global keybind; note
+  `Super+N`/`Super+Shift+N`/`Super+Ctrl+N` are already bound on the
+  target machine) calling `tq add` with an argv array, `PlainText`
+  rendering for task titles.
+- Milestone 4: bar widget polling `tq status` only while a task is
+  active; popup with ancestry + purpose; done/switch actions.
+- Later: break reminders (check Omarchy's built-in reminders first),
+  scheduling views, Obsidian import.

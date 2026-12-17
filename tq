@@ -1,0 +1,615 @@
+#!/usr/bin/env python3
+"""tq - thin idea/project/task layer over Taskwarrior (unmodified backend).
+
+Taskwarrior owns storage, dependencies, recurrence, urgency and undo.
+tq owns the parts Taskwarrior does not understand: the idea -> project ->
+task hierarchy (kind + parentuuid UDAs), purpose, the `next` rule with
+ancestry, and a status JSON for desktop widgets.
+
+All writes go through the `task` CLI as argv arrays (never a shell).
+All reads go through `task export`. tq never touches Taskwarrior storage.
+
+Environment:
+  TQ_TASK_BIN   task binary to call (default: "task" from PATH)
+  TASKRC        passed through to task
+  TASKDATA      passed through to task
+  TQ_TIME_LOG   time-log JSONL path (used by the hook, shown by doctor)
+"""
+
+import argparse
+import json
+import os
+import re
+import subprocess
+import sys
+from datetime import datetime, timezone
+
+KINDS = ("idea", "proj", "task")
+# Which parent kinds each kind may sit under. None = root allowed for all.
+ALLOWED_PARENTS = {
+    "idea": {"idea"},
+    "proj": {"idea"},
+    "task": {"proj", "task"},
+}
+PRIORITY_RANK = {"H": 0, "M": 1, "L": 2, None: 3, "": 3}
+# Tokens in `tq add` that are passed through to `task add` untouched.
+PASSTHROUGH_PREFIXES = (
+    "due:", "wait:", "scheduled:", "recur:", "priority:", "project:",
+    "depends:", "until:", "estimate:",
+)
+
+UDA_BLOCK = """\
+# --- tq (task-idea) UDAs ---
+uda.kind.type=string
+uda.kind.label=Kind
+uda.kind.values=idea,proj,task
+uda.purpose.type=string
+uda.purpose.label=Purpose
+uda.parentuuid.type=string
+uda.parentuuid.label=Parent
+uda.estimate.type=numeric
+uda.estimate.label=EstMin
+"""
+
+
+class TqError(Exception):
+    pass
+
+
+# --------------------------------------------------------------------------
+# Taskwarrior access
+# --------------------------------------------------------------------------
+
+def task_bin():
+    return os.environ.get("TQ_TASK_BIN", "task")
+
+
+def run_task(args, check=True):
+    """Run task with confirmation/verbose noise suppressed. Returns stdout."""
+    cmd = [task_bin(), "rc.confirmation=off", "rc.verbose=nothing"] + args
+    try:
+        r = subprocess.run(cmd, capture_output=True, text=True)
+    except FileNotFoundError:
+        raise TqError(
+            f"task binary not found: {task_bin()!r} "
+            "(install Taskwarrior or set TQ_TASK_BIN)"
+        )
+    if check and r.returncode != 0:
+        msg = (r.stderr or r.stdout).strip()
+        raise TqError(f"task {' '.join(args)} failed ({r.returncode}): {msg}")
+    return r
+
+
+def export_tasks():
+    out = run_task(["export"]).stdout.strip()
+    if not out:
+        return []
+    try:
+        return json.loads(out)
+    except json.JSONDecodeError as e:
+        raise TqError(f"could not parse `task export` output: {e}")
+
+
+# --------------------------------------------------------------------------
+# Pure model helpers (unit-tested without Taskwarrior)
+# --------------------------------------------------------------------------
+
+def kind_of(t):
+    k = t.get("kind") or "task"
+    return k if k in KINDS else "task"
+
+
+def parse_tw_date(s):
+    """Taskwarrior export dates look like 20261217T103252Z (UTC)."""
+    if not s:
+        return None
+    try:
+        return datetime.strptime(s, "%Y%m%dT%H%M%SZ").replace(tzinfo=timezone.utc)
+    except ValueError:
+        return None
+
+
+def index(tasks):
+    return {t["uuid"]: t for t in tasks if t.get("uuid")}
+
+
+def children_map(tasks):
+    kids = {}
+    for t in tasks:
+        p = t.get("parentuuid")
+        if p:
+            kids.setdefault(p, []).append(t)
+    return kids
+
+
+def ancestry(task, by_uuid):
+    """Chain from root down to `task`. Raises TqError on a parent cycle."""
+    chain, seen, cur = [], set(), task
+    while cur is not None:
+        u = cur.get("uuid")
+        if u in seen:
+            raise TqError(f"parent cycle detected at {u} ({cur.get('description')!r})")
+        seen.add(u)
+        chain.append(cur)
+        p = cur.get("parentuuid")
+        cur = by_uuid.get(p) if p else None
+    chain.reverse()
+    return chain
+
+
+def unfinished_children(task, kids):
+    return [
+        c for c in kids.get(task["uuid"], [])
+        if c.get("status") == "pending"
+    ]
+
+
+def is_blocked(task, by_uuid):
+    for dep in task.get("depends") or []:
+        d = by_uuid.get(dep)
+        if d is not None and d.get("status") in ("pending", "recurring"):
+            return True
+    return False
+
+
+def next_candidates(tasks, now=None):
+    """The `next` rule: pending tasks, unblocked, no unfinished children,
+    not waiting and not scheduled in the future. Ordered by priority,
+    then due date (none last), then age (oldest first)."""
+    now = now or datetime.now(timezone.utc)
+    by_uuid = index(tasks)
+    kids = children_map(tasks)
+    out = []
+    for t in tasks:
+        if kind_of(t) != "task" or t.get("status") != "pending":
+            continue
+        if is_blocked(t, by_uuid):
+            continue
+        if unfinished_children(t, kids):
+            continue
+        wait = parse_tw_date(t.get("wait"))
+        if wait and wait > now:
+            continue
+        sched = parse_tw_date(t.get("scheduled"))
+        if sched and sched > now:
+            continue
+        out.append(t)
+
+    def key(t):
+        due = parse_tw_date(t.get("due"))
+        entry = parse_tw_date(t.get("entry")) or now
+        return (
+            PRIORITY_RANK.get(t.get("priority"), 3),
+            due is None,
+            due or now,
+            entry,
+        )
+
+    out.sort(key=key)
+    return out
+
+
+def validate_parent(child_kind, parent):
+    """parent is a task dict or None. Raises TqError if the link is illegal."""
+    if parent is None:
+        return
+    pk = kind_of(parent)
+    if pk not in ALLOWED_PARENTS[child_kind]:
+        raise TqError(
+            f"a {child_kind} cannot sit under a {pk} "
+            f"({parent.get('description')!r}); allowed parents: "
+            f"{', '.join(sorted(ALLOWED_PARENTS[child_kind]))} or root"
+        )
+
+
+def format_chain(chain):
+    parts = []
+    for t in chain:
+        label = {"idea": "idea", "proj": "project", "task": "task"}[kind_of(t)]
+        parts.append(f"{label}: {t.get('description', '')}")
+    return " <- ".join(reversed(parts))
+
+
+def describe(task, by_uuid):
+    chain = ancestry(task, by_uuid)
+    lines = [format_chain(chain)]
+    # Purpose is inherited: nearest purpose walking up the chain wins.
+    for node in reversed(chain):
+        if node.get("purpose"):
+            src = "" if node is task else f" (from {kind_of(node)})"
+            lines.append(f"  purpose: {node['purpose']}{src}")
+            break
+    meta = []
+    if task.get("priority"):
+        meta.append(f"priority {task['priority']}")
+    if task.get("due"):
+        meta.append(f"due {parse_tw_date(task['due']).date().isoformat()}")
+    if task.get("estimate"):
+        meta.append(f"estimate {task['estimate']}m")
+    if task.get("start"):
+        meta.append("ACTIVE")
+    if meta:
+        lines.append("  " + ", ".join(meta))
+    return "\n".join(lines)
+
+
+def resolve_selector(tasks, selector):
+    """Selector: full uuid, numeric id, or unique case-insensitive substring
+    of the description among pending tasks."""
+    by_uuid = index(tasks)
+    if selector in by_uuid:
+        return by_uuid[selector]
+    if selector.isdigit():
+        for t in tasks:
+            if t.get("id") == int(selector) and t.get("status") == "pending":
+                return t
+        raise TqError(f"no pending task with id {selector}")
+    matches = [
+        t for t in tasks
+        if t.get("status") == "pending"
+        and selector.lower() in (t.get("description") or "").lower()
+    ]
+    if len(matches) == 1:
+        return matches[0]
+    if not matches:
+        raise TqError(f"no pending task matches {selector!r}")
+    names = "; ".join(f"{t.get('id')}: {t['description']}" for t in matches[:8])
+    raise TqError(f"{selector!r} is ambiguous: {names}")
+
+
+# --------------------------------------------------------------------------
+# Commands
+# --------------------------------------------------------------------------
+
+def cmd_add(args):
+    # tq options may appear anywhere among the capture words, so they are
+    # extracted manually; argparse cannot interleave them with free text.
+    kind = parent_sel = purpose = estimate = None
+    words, raw = [], list(args.words)
+    i = 0
+    while i < len(raw):
+        w = raw[i]
+        if w in ("--kind", "--parent", "--purpose", "--estimate"):
+            if i + 1 >= len(raw):
+                raise TqError(f"{w} needs a value")
+            val = raw[i + 1]
+            if w == "--kind":
+                if val not in KINDS:
+                    raise TqError(f"--kind must be one of {', '.join(KINDS)}")
+                kind = val
+            elif w == "--parent":
+                parent_sel = val
+            elif w == "--purpose":
+                purpose = val
+            else:
+                estimate = val
+            i += 2
+        else:
+            words.append(w)
+            i += 1
+
+    tasks = export_tasks()
+    parent = None
+
+    # Capture grammar prefixes on the first word: p: t: i: >
+    if words:
+        first = words[0]
+        prefix_map = {"p:": "proj", "t:": "task", "i:": "idea"}
+        if first in prefix_map:
+            kind = kind or prefix_map[first]
+            words = words[1:]
+        elif first == ">":
+            kind = kind or "task"
+            words = words[1:]
+            active = [t for t in tasks if t.get("start") and t.get("status") == "pending"]
+            if not active:
+                raise TqError("'>' nests under the active task, but none is active")
+            active.sort(key=lambda t: t["start"], reverse=True)
+            parent = active[0]
+
+    kind = kind or "idea"  # plain capture = inbox idea, triage later
+
+    if parent_sel:
+        parent = resolve_selector(tasks, parent_sel)
+    validate_parent(kind, parent)
+
+    title_words, passthrough = [], []
+    for w in words:
+        if w.startswith("+") or w.startswith(PASSTHROUGH_PREFIXES):
+            passthrough.append(w)
+        else:
+            title_words.append(w)
+    title = " ".join(title_words).strip()
+    if not title:
+        raise TqError("empty title")
+
+    before = {t["uuid"] for t in tasks}
+    add_args = ["add", title, f"kind:{kind}"] + passthrough
+    if parent is not None:
+        add_args.append(f"parentuuid:{parent['uuid']}")
+    if purpose:
+        add_args.append(f"purpose:{purpose}")
+    if estimate:
+        add_args.append(f"estimate:{estimate}")
+    run_task(add_args)
+
+    after = export_tasks()
+    created = [t for t in after if t["uuid"] not in before]
+    if not created:
+        raise TqError("task add reported success but no new task appeared")
+    # Recurring adds create a template + instance; prefer the pending one.
+    created.sort(key=lambda t: t.get("status") != "pending")
+    new = created[0]
+    print(describe(new, index(after)))
+    return 0
+
+
+def cmd_next(args):
+    tasks = export_tasks()
+    cands = next_candidates(tasks)
+    if not cands:
+        print("nothing next: no unblocked pending task")
+        return 0
+    by_uuid = index(tasks)
+    shown = cands[: args.limit]
+    if args.json:
+        print(json.dumps([task_summary(t, by_uuid) for t in shown], indent=2))
+    else:
+        for t in shown:
+            print(describe(t, by_uuid))
+    return 0
+
+
+def task_summary(t, by_uuid, now=None):
+    now = now or datetime.now(timezone.utc)
+    start = parse_tw_date(t.get("start"))
+    return {
+        "uuid": t.get("uuid"),
+        "id": t.get("id"),
+        "kind": kind_of(t),
+        "description": t.get("description"),
+        "purpose": t.get("purpose"),
+        "priority": t.get("priority"),
+        "due": t.get("due"),
+        "estimate_min": t.get("estimate"),
+        "active": bool(start),
+        "elapsed_sec": int((now - start).total_seconds()) if start else None,
+        "ancestry": [
+            {"uuid": a.get("uuid"), "kind": kind_of(a),
+             "description": a.get("description"), "purpose": a.get("purpose")}
+            for a in ancestry(t, by_uuid)
+        ],
+    }
+
+
+def cmd_status(args):
+    tasks = export_tasks()
+    by_uuid = index(tasks)
+    now = datetime.now(timezone.utc)
+    active = [t for t in tasks if t.get("start") and t.get("status") == "pending"]
+    cands = next_candidates(tasks, now)
+    status = {
+        "active": [task_summary(t, by_uuid, now) for t in active],
+        "next": task_summary(cands[0], by_uuid, now) if cands else None,
+        "counts": {
+            "ideas": sum(1 for t in tasks if kind_of(t) == "idea" and t.get("status") == "pending"),
+            "projects": sum(1 for t in tasks if kind_of(t) == "proj" and t.get("status") == "pending"),
+            "tasks_pending": sum(1 for t in tasks if kind_of(t) == "task" and t.get("status") == "pending"),
+            "blocked": sum(1 for t in tasks if t.get("status") == "pending" and is_blocked(t, by_uuid)),
+        },
+    }
+    print(json.dumps(status, indent=2))
+    return 0
+
+
+def cmd_tree(args):
+    tasks = export_tasks()
+    by_uuid = index(tasks)
+    kids = children_map(tasks)
+    visible = [
+        t for t in tasks
+        if args.all or t.get("status") in ("pending", "recurring")
+    ]
+    visible_ids = {t["uuid"] for t in visible}
+    roots = [
+        t for t in visible
+        if not t.get("parentuuid") or t["parentuuid"] not in visible_ids
+    ]
+    orphans = [t for t in roots if t.get("parentuuid") and t["parentuuid"] not in by_uuid]
+
+    def sort_key(t):
+        return (KINDS.index(kind_of(t)), (t.get("description") or "").lower())
+
+    def render(t, depth, seen):
+        if t["uuid"] in seen:
+            print("  " * depth + f"! cycle at {t['description']}")
+            return
+        seen = seen | {t["uuid"]}
+        mark = {"idea": "?", "proj": "#", "task": "-"}[kind_of(t)]
+        extra = []
+        if t.get("start"):
+            extra.append("ACTIVE")
+        if t.get("status") != "pending":
+            extra.append(t.get("status") or "")
+        if is_blocked(t, by_uuid):
+            extra.append("blocked")
+        suffix = f"  [{', '.join(extra)}]" if extra else ""
+        purpose = f"  -- {t['purpose']}" if t.get("purpose") else ""
+        print(f"{'  ' * depth}{mark} {t.get('id') or ''} {t['description']}{suffix}{purpose}")
+        for c in sorted(kids.get(t["uuid"], []), key=sort_key):
+            if c["uuid"] in visible_ids:
+                render(c, depth + 1, seen)
+
+    for r in sorted(roots, key=sort_key):
+        render(r, 0, set())
+    if orphans:
+        print(f"warning: {len(orphans)} orphan(s) with missing parentuuid", file=sys.stderr)
+    return 0
+
+
+def cmd_start(args):
+    tasks = export_tasks()
+    target = resolve_selector(tasks, args.selector)
+    if kind_of(target) != "task":
+        raise TqError(f"only tasks can be started, not a {kind_of(target)}")
+    # Single-active invariant, enforced here. Direct `task start` bypasses
+    # this; documented v1 limit.
+    for t in tasks:
+        if t.get("start") and t["uuid"] != target["uuid"] and t.get("status") == "pending":
+            run_task([t["uuid"], "stop"])
+            print(f"stopped: {t['description']}")
+    run_task([target["uuid"], "start"])
+    print(describe(target, index(export_tasks())))
+    return 0
+
+
+def cmd_stop(args):
+    tasks = export_tasks()
+    if args.selector:
+        targets = [resolve_selector(tasks, args.selector)]
+    else:
+        targets = [t for t in tasks if t.get("start") and t.get("status") == "pending"]
+        if not targets:
+            print("nothing active")
+            return 0
+    for t in targets:
+        run_task([t["uuid"], "stop"])
+        print(f"stopped: {t['description']}")
+    return 0
+
+
+def cmd_done(args):
+    tasks = export_tasks()
+    target = resolve_selector(tasks, args.selector)
+    run_task([target["uuid"], "done"])
+    print(f"done: {target['description']}")
+    after = export_tasks()
+    cands = next_candidates(after)
+    if cands:
+        print("next:")
+        print(describe(cands[0], index(after)))
+    else:
+        print("nothing next")
+    return 0
+
+
+def cmd_doctor(args):
+    try:
+        r = subprocess.run([task_bin(), "--version"], capture_output=True, text=True)
+        version = r.stdout.strip() or "unknown version"
+    except FileNotFoundError:
+        raise TqError(f"task binary not found: {task_bin()!r}")
+    print(f"task binary: {task_bin()} ({version})")
+    tasks = export_tasks()
+    by_uuid = index(tasks)
+    problems = []
+    for t in tasks:
+        p = t.get("parentuuid")
+        if p and p not in by_uuid:
+            problems.append(f"orphan: {t['description']!r} parentuuid {p} not found")
+        elif p:
+            try:
+                validate_parent(kind_of(t), by_uuid[p])
+            except TqError as e:
+                problems.append(str(e))
+        try:
+            ancestry(t, by_uuid)
+        except TqError as e:
+            problems.append(str(e))
+    active = [t for t in tasks if t.get("start") and t.get("status") == "pending"]
+    if len(active) > 1:
+        problems.append(f"{len(active)} tasks active at once (single-active violated)")
+    print(f"tasks in export: {len(tasks)}, active: {len(active)}")
+    log = os.environ.get(
+        "TQ_TIME_LOG",
+        os.path.expanduser("~/.local/share/task-idea/time_log.jsonl"),
+    )
+    print(f"time log: {log} ({'exists' if os.path.exists(log) else 'not created yet'})")
+    if problems:
+        print("problems:")
+        for p in sorted(set(problems)):
+            print(f"  - {p}")
+        return 1
+    print("no hierarchy problems found")
+    return 0
+
+
+def cmd_init(args):
+    rc_path = os.path.expanduser(
+        args.taskrc or os.environ.get("TASKRC", "~/.taskrc")
+    )
+    existing = ""
+    if os.path.exists(rc_path):
+        with open(rc_path) as f:
+            existing = f.read()
+    if "uda.kind.type" in existing:
+        print(f"{rc_path}: tq UDAs already present, left unchanged")
+    else:
+        if existing:
+            backup = rc_path + ".bak-tq"
+            with open(backup, "w") as f:
+                f.write(existing)
+            print(f"backed up existing taskrc to {backup}")
+        with open(rc_path, "a") as f:
+            if existing and not existing.endswith("\n"):
+                f.write("\n")
+            f.write(UDA_BLOCK)
+        print(f"{rc_path}: appended tq UDA definitions")
+    print("next: install hooks/on-modify.tq-time-log into your TASKDATA hooks dir")
+    print("      (default ~/.task/hooks/), chmod +x, then `tq doctor`")
+    return 0
+
+
+def main(argv=None):
+    p = argparse.ArgumentParser(prog="tq", description=__doc__.splitlines()[0])
+    sub = p.add_subparsers(dest="cmd", required=True)
+
+    a = sub.add_parser(
+        "add",
+        help="capture: plain=idea, p:/t:/i: prefixes, > under active; "
+             "options anywhere: --kind --parent --purpose --estimate",
+    )
+    a.add_argument("words", nargs=argparse.REMAINDER)
+    a.set_defaults(fn=cmd_add)
+
+    n = sub.add_parser("next", help="highest-ranked unblocked task, with ancestry")
+    n.add_argument("--limit", type=int, default=1)
+    n.add_argument("--json", action="store_true")
+    n.set_defaults(fn=cmd_next)
+
+    s = sub.add_parser("status", help="active + next + counts as JSON (bar widget)")
+    s.set_defaults(fn=cmd_status)
+
+    t = sub.add_parser("tree", help="bird's-eye hierarchy")
+    t.add_argument("--all", action="store_true", help="include done/deleted")
+    t.set_defaults(fn=cmd_tree)
+
+    for name, fn, helptext in [
+        ("start", cmd_start, "start a task (stops any other active task)"),
+        ("done", cmd_done, "complete a task, then show next"),
+    ]:
+        sp = sub.add_parser(name, help=helptext)
+        sp.add_argument("selector")
+        sp.set_defaults(fn=fn)
+
+    st = sub.add_parser("stop", help="stop a task (default: the active one)")
+    st.add_argument("selector", nargs="?")
+    st.set_defaults(fn=cmd_stop)
+
+    d = sub.add_parser("doctor", help="check binary, hierarchy integrity, time log")
+    d.set_defaults(fn=cmd_doctor)
+
+    i = sub.add_parser("init", help="append tq UDA definitions to taskrc (with backup)")
+    i.add_argument("--taskrc")
+    i.set_defaults(fn=cmd_init)
+
+    args = p.parse_args(argv)
+    try:
+        return args.fn(args)
+    except TqError as e:
+        print(f"tq: {e}", file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())
