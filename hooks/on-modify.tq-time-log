@@ -40,15 +40,28 @@ def append(event):
         f.write(json.dumps(event) + "\n")
 
 
+def echo_raw(line):
+    sys.stdout.buffer.write(line + b"\n")
+    sys.stdout.buffer.flush()
+
+
 def main():
-    lines = sys.stdin.read().splitlines()
+    # Read bytes, not text: a stray non-UTF-8 byte must not crash the
+    # hook before it can echo the task back (exit 1 rejects the change).
+    lines = sys.stdin.buffer.read().splitlines()
     if len(lines) < 2:
         # Not a modify we understand; pass through whatever we got.
         if lines:
-            print(lines[-1])
+            echo_raw(lines[-1])
         return 0
-    old = json.loads(lines[0])
-    new = json.loads(lines[1])
+    try:
+        old = json.loads(lines[0])
+        new = json.loads(lines[1])
+    except ValueError:
+        # Malformed JSON (or bad encoding): nothing to log, but the
+        # change must still go through, so echo the new line untouched.
+        echo_raw(lines[-1])
+        return 0
     try:
         old_start, new_start = old.get("start"), new.get("start")
         now = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")

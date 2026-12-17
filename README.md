@@ -13,7 +13,7 @@ runs on any Linux; the bar widget / capture panel is Omarchy-specific.
 
 **Status (2026-12-17):** working v1, live and installed on the owner's
 Omarchy PC. `Super+N` capture panel + bar widget, `tq` CLI, time-log
-hook; 15/15 tests passing with Taskwarrior integration enabled (6 unit +
+hook; 27/27 tests passing with Taskwarrior integration enabled (18 unit +
 9 integration; unit-only runs skip the integration tests). The
 capture-feedback fix (panel stays open with the inbox list updated) is
 implemented-pending the owner's retest via Moonlight — not yet
