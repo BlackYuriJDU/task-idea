@@ -33,6 +33,38 @@ def mk(uuid, desc, kind="task", status="pending", parent=None, **kw):
     return t
 
 
+class TestResolveSelector(unittest.TestCase):
+    def test_exact_uuid_can_select_a_completed_task(self):
+        done = mk("3b416ebb-1b1b-478a-b86a-02c34d266495", "Send invoice", status="completed")
+        other = mk("other", done["uuid"])
+        self.assertIs(tq.resolve_selector([other, done], done["uuid"]), done)
+
+    def test_numeric_id_requires_a_pending_task(self):
+        done = mk("old", "Previous task", id=7, status="completed")
+        pending = mk("new", "Check invoice 7", id=9)
+        tasks = [done, pending]
+        self.assertIs(tq.resolve_selector(tasks, "9"), pending)
+        with self.assertRaisesRegex(tq.TqError, "no pending task with id 7"):
+            tq.resolve_selector(tasks, "7")
+
+    def test_substring_only_matches_pending_tasks_ignoring_case(self):
+        pending = mk("open", "Review Invoice")
+        tasks = [mk("old", "Invoice", status="completed"),
+                 mk("gone", "Invoice", status="deleted"), pending]
+        self.assertIs(tq.resolve_selector(tasks, "iNVo"), pending)
+
+    def test_ambiguous_substring_names_both_matches(self):
+        tasks = [mk("a", "Buy tea", id=1), mk("b", "Buy coffee", id=2)]
+        with self.assertRaisesRegex(tq.TqError, "ambiguous") as err:
+            tq.resolve_selector(tasks, "buy")
+        self.assertIn("1: Buy tea", str(err.exception))
+        self.assertIn("2: Buy coffee", str(err.exception))
+
+    def test_no_matching_description(self):
+        with self.assertRaisesRegex(tq.TqError, "no pending task matches"):
+            tq.resolve_selector([mk("a", "Buy tea")], "coffee")
+
+
 class TestNextRule(unittest.TestCase):
     def test_blocked_and_parent_with_unfinished_children_excluded(self):
         tasks = [
