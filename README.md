@@ -102,13 +102,38 @@ Integration tests use a throwaway `TASKDATA`/`TASKRC` and never touch
 real task data. `TQ_TEST_THEME` may point at a `default.theme` file for
 portable/extracted Taskwarrior builds that cannot find their theme.
 
+## Omarchy plugin (`plugin/rubait.task`)
+
+Bar widget (active task, else next, else check) + capture panel.
+Installed 2026-12-17 on the target machine:
+
+```bash
+ln -sf ~/Projects/task-idea/tq ~/.local/bin/tq
+mkdir -p ~/.config/omarchy/plugins/rubait.task
+cp -r plugin/rubait.task/* ~/.config/omarchy/plugins/rubait.task/
+omarchy plugin validate ~/.config/omarchy/plugins/rubait.task
+omarchy bar put rubait.task --section centerEnd
+```
+
+Keybind in `~/.config/hypr/bindings.lua` (Firefox Neovim moved to
+`Super+Alt+N` the same day; backups `bindings.lua.bak-task-idea`,
+`shell.json.bak-task-idea`):
+
+```lua
+o.bind("SUPER + N", "Task capture", "omarchy-shell shell toggle rubait.task")
+```
+
+Panel: capture field (Enter saves via `tq add` argv array and closes,
+Esc closes), active/next with ancestry + purpose, Start next / Done /
+Stop buttons. Status refreshes on open, after actions, and every 30s
+only while a task is active — idle widget spawns no processes, so CLI
+changes outside the panel can leave the bar label stale until the
+panel opens. All task text renders `Text.PlainText`.
+Note: `omarchy agent look plugin` reports `KeyboardPanel unavailable`
+for this plugin and for built-in weather alike — a look-tool limit,
+not a plugin error; verified by screenshot of the live panel instead.
+
 ## Roadmap
 
-- Milestone 3: Omarchy capture overlay (global keybind; note
-  `Super+N`/`Super+Shift+N`/`Super+Ctrl+N` are already bound on the
-  target machine) calling `tq add` with an argv array, `PlainText`
-  rendering for task titles.
-- Milestone 4: bar widget polling `tq status` only while a task is
-  active; popup with ancestry + purpose; done/switch actions.
-- Later: break reminders (check Omarchy's built-in reminders first),
-  scheduling views, Obsidian import.
+- Break reminders (check Omarchy's built-in reminders first),
+  scheduling views, Obsidian import, tree navigation in the panel.

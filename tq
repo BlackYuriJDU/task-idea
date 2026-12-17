@@ -19,7 +19,7 @@ Environment:
 import argparse
 import json
 import os
-import re
+import shlex
 import subprocess
 import sys
 from datetime import datetime, timezone
@@ -265,7 +265,15 @@ def cmd_add(args):
     # tq options may appear anywhere among the capture words, so they are
     # extracted manually; argparse cannot interleave them with free text.
     kind = parent_sel = purpose = estimate = None
-    words, raw = [], list(args.words)
+    raw = list(args.words)
+    # Capture overlay passes the whole line as one argument; split it
+    # shell-style so --purpose "two words" works from the popup too.
+    if len(raw) == 1 and " " in raw[0]:
+        try:
+            raw = shlex.split(raw[0])
+        except ValueError as e:
+            raise TqError(f"could not parse capture line: {e}")
+    words = []
     i = 0
     while i < len(raw):
         w = raw[i]
