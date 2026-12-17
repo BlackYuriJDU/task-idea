@@ -8,6 +8,33 @@ ancestry, and the `next` rule.
 
 Not a conventional to-do list. Every task stays connected to why it exists.
 
+**Status (2026-12-17):** working v1, live on the owner's Omarchy PC.
+`Super+N` capture panel + bar widget, `tq` CLI, time-log hook, 8/8 tests
+passing. Capture-feedback fix is implemented-pending owner retest via
+Moonlight. See [docs/HISTORY.md](docs/HISTORY.md) for verification detail.
+
+## Documentation
+
+- [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) — the idea, why no new
+  task engine was built, data model, components, limits, performance.
+- [docs/SETUP.md](docs/SETUP.md) — reproduce the working system from
+  scratch, including the gotchas (pkexec/polkit, stale QML, keybinds).
+- [docs/HISTORY.md](docs/HISTORY.md) — timeline, the TaskFrame vs
+  Taskwarrior comparison with measurements, rejected alternatives,
+  problems and fixes.
+- [docs/handover-2026-12-17.md](docs/handover-2026-12-17.md) — the
+  original planning handover (its Tasc fork base is dead; see HISTORY).
+
+## Repository layout
+
+```
+tq                              single-file Python CLI (stdlib only)
+hooks/on-modify.tq-time-log     Taskwarrior hook -> JSONL time log
+plugin/rubait.task/             Omarchy bar widget + capture panel (QML)
+tests/test_tq.py                unit + integration tests
+docs/                           architecture, setup, history, handover
+```
+
 ## Design
 
 - Hierarchy lives in UDAs: `kind` (`idea|proj|task`), `parentuuid`,
