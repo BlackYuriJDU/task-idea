@@ -92,6 +92,67 @@ class TestHierarchy(unittest.TestCase):
             tq.validate_parent("proj", proj)
 
 
+class TestHookStdin(unittest.TestCase):
+    """The on-modify hook must never reject a modification: whatever
+    arrives on stdin, it exits 0 and echoes a task line back. Needs no
+    Taskwarrior; the hook is installed into a scratch hooks dir and
+    run as a subprocess, as Taskwarrior would."""
+
+    def setUp(self):
+        self.dir = tempfile.mkdtemp(prefix="tq-hook-test-")
+        self.hook = os.path.join(self.dir, "on-modify.tq-time-log")
+        shutil.copy(os.path.join(ROOT, "hooks", "on-modify.tq-time-log"),
+                    self.hook)
+        os.chmod(self.hook, 0o755)
+        self.log = os.path.join(self.dir, "time_log.jsonl")
+        self.env = dict(os.environ, TQ_TIME_LOG=self.log)
+
+    def tearDown(self):
+        shutil.rmtree(self.dir, ignore_errors=True)
+
+    def run_hook(self, stdin):
+        return subprocess.run([sys.executable, self.hook], input=stdin,
+                              capture_output=True, env=self.env)
+
+    def assert_passed_through(self, stdin, echoed):
+        r = self.run_hook(stdin)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(r.stdout, echoed)
+        self.assertEqual(r.stderr, b"")
+        self.assertFalse(os.path.exists(self.log))
+
+    def test_malformed_first_line(self):
+        self.assert_passed_through(b'not json\n{"uuid":"x"}\n',
+                                   b'{"uuid":"x"}\n')
+
+    def test_malformed_second_line(self):
+        self.assert_passed_through(b'{"uuid":"x"}\n{"uuid": tru\n',
+                                   b'{"uuid": tru\n')
+
+    def test_invalid_utf8(self):
+        self.assert_passed_through(b'{"uuid":"x"}\n{"description":"\xff"}\n',
+                                   b'{"description":"\xff"}\n')
+
+    def test_single_line(self):
+        self.assert_passed_through(b'{"uuid":"x"}\n', b'{"uuid":"x"}\n')
+
+    def test_empty_stdin(self):
+        self.assert_passed_through(b"", b"")
+
+    def test_valid_start_still_logged(self):
+        old = {"uuid": "x", "description": "d", "status": "pending"}
+        new = dict(old, start="20261217T120000Z")
+        stdin = (json.dumps(old) + "\n" + json.dumps(new) + "\n").encode()
+        r = self.run_hook(stdin)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(json.loads(r.stdout), new)
+        with open(self.log) as f:
+            events = [json.loads(line) for line in f]
+        self.assertEqual(events, [{"event": "start", "uuid": "x",
+                                   "description": "d",
+                                   "ts": "20261217T120000Z"}])
+
+
 TASK_BIN = os.environ.get("TQ_TEST_TASK_BIN")
 
 
