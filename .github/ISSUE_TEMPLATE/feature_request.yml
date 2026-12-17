@@ -1,0 +1,52 @@
+name: Feature request
+description: Suggest an improvement to tq, the hook, or the Omarchy plugin
+title: "[feature] "
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Before filing: check the README roadmap and
+        docs/ARCHITECTURE.md "Roadmap (not built)" / "Known v1 limits".
+        The core design decision is to stay a thin layer over
+        unmodified Taskwarrior — requests that need a forked
+        Taskwarrior, our own database, or a daemon need to argue why
+        the thin layer cannot do it.
+  - type: dropdown
+    id: component
+    attributes:
+      label: Component
+      options:
+        - tq CLI
+        - time-log hook (hooks/on-modify.tq-time-log)
+        - Omarchy plugin (bar widget / capture panel)
+        - docs / setup
+        - not sure
+    validations:
+      required: true
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem / friction
+      description: What are you trying to do, and where does the current system get in the way? Capture must stay a couple of keystrokes with no focus break — say how your idea preserves that.
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed behaviour
+      description: Concrete behaviour — command syntax, panel interaction, output shape. Note any Taskwarrior feature this builds on (depends, recurrence, UDAs, hooks).
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives considered
+      description: Existing Taskwarrior/Omarchy features, workarounds, or doing nothing — and why they fall short.
+  - type: checkboxes
+    id: willingness
+    attributes:
+      label: Contribution
+      options:
+        - label: I am willing to implement this (with guidance)
+        - label: I can test this in a live Omarchy session

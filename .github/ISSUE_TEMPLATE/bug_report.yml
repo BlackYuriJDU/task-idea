@@ -1,0 +1,77 @@
+name: Bug report
+description: Something in tq, the time-log hook, or the Omarchy plugin does not work as documented
+title: "[bug] "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting. Please run `tq doctor` first and paste its
+        output below — hierarchy problems caused by direct `task` UDA
+        edits are a documented v1 limit (see README "Known v1 limits"),
+        and doctor output shows which side of that line this falls on.
+        Do not paste real task titles/purposes you consider private;
+        synthetic examples are fine.
+  - type: dropdown
+    id: component
+    attributes:
+      label: Component
+      options:
+        - tq CLI
+        - time-log hook (hooks/on-modify.tq-time-log)
+        - Omarchy plugin (bar widget / capture panel)
+        - docs / setup
+        - not sure
+    validations:
+      required: true
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened?
+      description: What you did, what you expected, what actually happened. Exact commands help.
+      placeholder: |
+        $ tq add t: example --parent "the project"
+        tq: ...
+    validations:
+      required: true
+  - type: textarea
+    id: reproduce
+    attributes:
+      label: Steps to reproduce
+      description: Ideally against a scratch database (TASKDATA/TASKRC in a temp dir, see CONTRIBUTING.md), so it is safe to share.
+    validations:
+      required: true
+  - type: input
+    id: omarchy-version
+    attributes:
+      label: Omarchy version
+      description: For plugin/keybind issues. Write "n/a - CLI only" if not applicable.
+      placeholder: "e.g. Omarchy version / commit, Hyprland version"
+    validations:
+      required: true
+  - type: input
+    id: taskwarrior-version
+    attributes:
+      label: Taskwarrior version
+      description: Output of `task --version`, plus your distro package version if different (Arch `task` 3.6.0-1 reports 3.5.0).
+      placeholder: "e.g. 3.5.0 (Arch task 3.6.0-1)"
+    validations:
+      required: true
+  - type: input
+    id: python-version
+    attributes:
+      label: Python version
+      placeholder: "e.g. 3.14.10"
+  - type: textarea
+    id: doctor
+    attributes:
+      label: tq doctor output
+      description: Full output of `tq doctor`. Redact task titles if needed, keep the structure.
+      render: text
+    validations:
+      required: true
+  - type: textarea
+    id: extra
+    attributes:
+      label: Anything else?
+      description: Relevant taskrc UDAs, plugin install method, keybind, logs. No credentials, no private task data.

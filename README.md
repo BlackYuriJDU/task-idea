@@ -1,17 +1,93 @@
 # task-idea (`tq`)
 
-Keyboard-first idea / project / task system for Omarchy, built as a thin
-layer over an **unmodified Taskwarrior** backend. Taskwarrior owns storage,
-dependencies, recurrence, urgency, and undo. `tq` owns what Taskwarrior
-does not understand: the idea -> project -> task hierarchy, purpose,
-ancestry, and the `next` rule.
+Keyboard-first idea / project / task capture for Omarchy/Hyprland users:
+press `Super+N`, type one line, and every task stays connected to the
+idea and purpose it came from — a thin layer over an **unmodified
+Taskwarrior** backend, not a new task engine.
 
-Not a conventional to-do list. Every task stays connected to why it exists.
+Taskwarrior owns storage, dependencies, recurrence, urgency, and undo.
+`tq` owns what Taskwarrior does not understand: the idea -> project ->
+task hierarchy, purpose, ancestry, and the `next` rule. Not a
+conventional to-do list. The `tq` core (Python 3 stdlib + Taskwarrior)
+runs on any Linux; the bar widget / capture panel is Omarchy-specific.
 
-**Status (2026-12-17):** working v1, live on the owner's Omarchy PC.
-`Super+N` capture panel + bar widget, `tq` CLI, time-log hook, 8/8 tests
-passing. Capture-feedback fix is implemented-pending owner retest via
-Moonlight. See [docs/HISTORY.md](docs/HISTORY.md) for verification detail.
+**Status (2026-12-17):** working v1, live and installed on the owner's
+Omarchy PC. `Super+N` capture panel + bar widget, `tq` CLI, time-log
+hook; 8/8 tests passing with Taskwarrior integration enabled (6 unit +
+2 integration; unit-only runs skip the integration pair). The
+capture-feedback fix (panel stays open with the inbox list updated) is
+implemented-pending the owner's retest via Moonlight — not yet
+confirmed in daily use. See [docs/HISTORY.md](docs/HISTORY.md) for
+verification detail.
+
+## Quickstart
+
+Full walkthrough with gotchas: [docs/SETUP.md](docs/SETUP.md).
+
+```bash
+# 1. Install Taskwarrior (Arch; pkexec = graphical dialog, never sudo)
+pkexec pacman -S task
+
+# 2. Clone and initialise (tq init adds the UDAs to ~/.taskrc,
+#    backs it up first, and is idempotent)
+git clone https://github.com/snowfox-rubait/task-idea.git ~/Projects/task-idea
+cd ~/Projects/task-idea
+./tq init
+
+# 3. Install the time-log hook
+mkdir -p ~/.task/hooks
+cp hooks/on-modify.tq-time-log ~/.task/hooks/
+chmod +x ~/.task/hooks/on-modify.tq-time-log
+
+# 4. Put tq on PATH and verify
+ln -sf ~/Projects/task-idea/tq ~/.local/bin/tq
+tq doctor
+
+# 5. First capture
+tq add "big idea" --purpose "why it matters"   # plain capture = inbox idea
+tq add p: the project --parent "big idea"
+tq add t: first task --parent "the project" priority:H
+tq next    # first task, with ancestry + inherited purpose
+tq tree    # bird's-eye hierarchy
+```
+
+For the Omarchy bar widget, capture panel, and `Super+N` keybind, see
+[docs/SETUP.md](docs/SETUP.md) sections 4-6.
+
+Example output (sample data, scratch database):
+
+```text
+$ tq next
+task: first task <- project: the project <- idea: big idea
+  purpose: why it matters (from idea)
+  priority H
+
+$ tq tree
+? 1 big idea  -- why it matters
+  # 2 the project
+    - 3 first task
+```
+
+## Screenshots
+
+<!-- TODO(owner): capture on the live Omarchy desktop and drop the
+     files in docs/images/, then replace this section's list with
+     image links. No placeholder/fake images on purpose. -->
+
+Not captured yet. To add (real captures from a running Omarchy
+session, sample or real data with anything private cropped out):
+
+1. `docs/images/bar-widget.png` — the Omarchy top bar showing the
+   `rubait.task` widget in `centerEnd` with an active task and elapsed
+   time (and, if easy, a second crop showing the `? N` inbox state).
+2. `docs/images/capture-panel.png` — the `Super+N` capture panel open:
+   capture field, active/next task with ancestry + purpose, recent
+   inbox ideas, Start next / Done / Stop buttons. Ideally right after
+   pressing Enter on a capture, showing the panel staying open with
+   the updated inbox list (the capture-feedback behaviour).
+3. `docs/images/tq-terminal.png` — a terminal running `tq next` and
+   `tq tree` on a small idea -> project -> task hierarchy (the text
+   version is in Quickstart above).
 
 ## Documentation
 
@@ -24,6 +100,8 @@ Moonlight. See [docs/HISTORY.md](docs/HISTORY.md) for verification detail.
   problems and fixes.
 - [docs/handover-2026-12-17.md](docs/handover-2026-12-17.md) — the
   original planning handover (its Tasc fork base is dead; see HISTORY).
+- [CONTRIBUTING.md](CONTRIBUTING.md) — dev setup in a scratch
+  Taskwarrior data dir, test commands, PR expectations.
 
 ## Repository layout
 
@@ -128,6 +206,8 @@ TQ_TEST_TASK_BIN=/path/to/task \
 Integration tests use a throwaway `TASKDATA`/`TASKRC` and never touch
 real task data. `TQ_TEST_THEME` may point at a `default.theme` file for
 portable/extracted Taskwarrior builds that cannot find their theme.
+CI (`.github/workflows/test.yml`) runs the same suite, integration
+included, on every push and pull request.
 
 ## Omarchy plugin (`plugin/rubait.task`)
 

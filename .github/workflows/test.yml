@@ -1,0 +1,27 @@
+name: tests
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install Taskwarrior
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y taskwarrior
+          task --version
+      - name: Run test suite (unit + integration)
+        # Integration tests use a throwaway TASKDATA/TASKRC and never
+        # touch real task data. TQ_TEST_TASK_BIN enables them; without
+        # it they skip and CI would silently test less.
+        run: TQ_TEST_TASK_BIN="$(which task)" python3 -m unittest discover -s tests -v

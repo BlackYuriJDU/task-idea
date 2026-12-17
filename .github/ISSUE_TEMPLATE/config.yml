@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Setup / architecture docs
+    url: https://github.com/snowfox-rubait/task-idea/blob/main/docs/SETUP.md
+    about: Reproduce the working system from scratch, including gotchas, before filing a setup bug.
+  - name: Contributing guide
+    url: https://github.com/snowfox-rubait/task-idea/blob/main/CONTRIBUTING.md
+    about: Dev setup in a scratch Taskwarrior data dir, test commands, PR expectations.
